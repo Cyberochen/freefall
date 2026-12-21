@@ -56,6 +56,11 @@ class Decision(BaseModel):
 class Bridge:
     def __init__(self):
         self.local = None
+        # Identity of a stale loopback-control file that already failed to
+        # connect. On Windows a refused 127.0.0.1 connect costs ~2 s; retrying
+        # the same unchanged file on every tool call paid that on each observe
+        # and act. Retry only when the file is rewritten.
+        self._control_failed = None
 
     async def close(self):
         if self.local:
@@ -71,17 +76,34 @@ class Bridge:
             port, token = int(endpoint["port"]), endpoint["token"]
             if not isinstance(token, str):
                 return None
-            async with asyncio.timeout(5):
+            async with asyncio.timeout(0.3):
                 reader, writer = await asyncio.open_connection("127.0.0.1", port, limit=16 << 20)
         except (OSError, ValueError, KeyError, TypeError, TimeoutError):
             return None
         return reader, writer, token
 
+    async def _connect_control(self, path):
+        """Connect to the loopback control port unless this exact stale file
+        already failed; a rewritten file gets one fresh attempt."""
+        try:
+            st = os.stat(path)
+        except OSError:
+            return None
+        key = (st.st_mtime_ns, st.st_size)
+        if key == self._control_failed:
+            return None
+        conn = await self._open_windows(path)
+        if conn is None:
+            self._control_failed = key
+        else:
+            self._control_failed = None
+        return conn
+
     async def call(self, op, **args):
         path = socket_path(int(os.getenv("FREEFALL_PORT", "8765")))
         conn = None
         if sys.platform == "win32":
-            conn = await self._open_windows(path)
+            conn = await self._connect_control(path)
         else:
             try:
                 reader, writer = await asyncio.open_unix_connection(path, limit=16 << 20)
@@ -134,7 +156,8 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
 
     @m.tool()
     async def freefall_observe():
-        """Return the latest JPEG, frame sequence, mode, label and task states."""
+        """Return the latest JPEG screenshot plus frame sequence, mode, label and task states.
+        Coordinates for freefall_act are pixels in this returned image."""
         data = await bridge.call("observe")
         jpeg = data.pop("jpeg")
         return [
@@ -172,7 +195,9 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
 
     @m.tool()
     async def freefall_act(lines: list[str]) -> list[str]:
-        """Run validated command lines in order through safety in the current mode. Coordinates are JPEG pixels."""
+        """Run validated command lines in order through safety in the current mode. Coordinates are JPEG
+        pixels in the latest freefall_observe image. Batch deterministic lines (move/click, wait, type,
+        press) in one call and call freefall_observe once before and once after to save round trips."""
         return await bridge.call("act", lines=lines)
 
     @m.tool()

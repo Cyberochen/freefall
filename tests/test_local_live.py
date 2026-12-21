@@ -140,3 +140,24 @@ def test_local_live_confirmations_off_skips_per_command_risk_decider():
     s2 = _session()
     s2.mode = "drive"
     assert s2.brain().gate.mode == "mutating"
+
+
+def test_stale_control_endpoint_is_not_retried_until_rewritten(tmp_path, monkeypatch):
+    from freefall.mcp import Bridge
+
+    control = tmp_path / "control-8765.json"
+    control.write_text("one", encoding="utf-8")
+    calls = []
+
+    async def fail(path):
+        calls.append(path)
+        return None
+
+    monkeypatch.setattr(Bridge, "_open_windows", staticmethod(fail))
+    bridge = Bridge()
+    assert asyncio.run(bridge._connect_control(str(control))) is None
+    assert asyncio.run(bridge._connect_control(str(control))) is None
+    assert len(calls) == 1
+    control.write_text("two-longer", encoding="utf-8")
+    assert asyncio.run(bridge._connect_control(str(control))) is None
+    assert len(calls) == 2
