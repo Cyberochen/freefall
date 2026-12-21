@@ -130,3 +130,13 @@ def test_local_drive_monitor_only_wires_esc_kill_switch(monkeypatch):
     assert seen == [None]  # ordinary desktop input is not forwarded to brain.interrupt
     s._input_monitor.on_kill()
     assert b.executor.killswitch.stopped is True
+
+
+def test_local_live_confirmations_off_skips_per_command_risk_decider():
+    s = _session(confirmations=False)
+    s.mode = "drive"
+    assert s.brain().gate.mode == "off"
+    # The default (confirmations on) keeps the live mutating risk check.
+    s2 = _session()
+    s2.mode = "drive"
+    assert s2.brain().gate.mode == "mutating"
