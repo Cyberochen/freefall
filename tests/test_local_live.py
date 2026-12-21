@@ -1,0 +1,103 @@
+"""Local (client-less) sessions: a local MCP session may run in drive mode.
+
+`freefall mcp` with no app connected used to be dry-run only: local sessions
+had `modes = {"dry-run"}` and the wire executor always recorded events into
+the dry-run backend. On a desktop OS the brain already has a real input
+backend (`act.backend.make_input_backend`), so a local session in `drive`
+posts through it directly (SendInput on Windows) and gets the same input
+monitor (Esc twice, user input interrupts) as `freefall run --live`.
+
+The caller (an MCP client such as anCOS) is responsible for the approval in
+front of the tool call; the brain's own confirmations stay controlled by the
+config as before (`confirmations = false`).
+
+Offline: fake input backend, synthetic frame, no real screen or input.
+"""
+
+import asyncio
+
+import pytest
+
+from freefall.act.quartz import DryRunBackend
+from freefall.commands import parse_line
+from freefall.config import Config
+from freefall.server.dispatch import WireSink
+from freefall.server.session import Session
+from freefall.types import DisplayGeometry, Frame
+
+
+def _session(**extra):
+    return Session(Config(provider="fake", decider="fake", stt="fake:search", **extra))
+
+
+def _frame():
+    return Frame(b"", 1280, 831, 0.0, display=DisplayGeometry(1, 0, 0, 1280, 831))
+
+
+class RecordingBackend:
+    def __init__(self):
+        self.posted = []
+
+    def post(self, event):
+        self.posted.append(event)
+
+
+def test_local_session_offers_drive_and_consents():
+    s = _session()
+    assert s.local
+    assert "drive" in s.modes
+    assert s.consent is True
+    s.validate_mode("drive")  # must not raise
+    assert s.platform is None  # the brain resolves its own OS (platforms.resolve_platform(None))
+
+
+def test_client_session_stays_dry_run_only():
+    s = Session(Config(provider="fake", decider="fake", stt="fake:search"), ws=object())
+    assert s.modes == {"dry-run"}
+    assert s.consent is False
+    with pytest.raises(ValueError, match="mode unavailable"):
+        s.validate_mode("drive")
+
+
+def test_local_drive_wiresink_uses_live_input_backend(monkeypatch):
+    backend = RecordingBackend()
+    monkeypatch.setattr("freefall.act.backend.make_input_backend", lambda live: backend)
+    s = _session()
+    s.mode = "drive"
+    s.cmd_id = "c_000000000001"
+    sink = WireSink(s)
+    assert sink.live is True
+    assert sink.backend is backend
+    res = asyncio.run(sink.execute(parse_line('type "hi"'), _frame()))
+    assert res.error is None
+    assert [e.kind for e in backend.posted if e.kind == "unicode"]
+    assert res.injected is True
+
+
+def test_local_dry_run_still_uses_dry_backend(monkeypatch):
+    called = []
+    monkeypatch.setattr(
+        "freefall.act.backend.make_input_backend", lambda live: called.append(live) or RecordingBackend()
+    )
+    s = _session()
+    sink = WireSink(s)  # session.mode is "dry-run"
+    assert sink.live is False
+    assert isinstance(sink.backend, DryRunBackend)
+    assert called == []
+
+
+def test_local_background_request_runs_as_drive():
+    s = _session()
+    assert asyncio.run(s.call("set_mode", mode="background")) == {"mode": "drive"}
+    assert s.mode == "drive"
+    # A client session keeps the strict answer (background is not granted by default).
+    c = Session(Config(provider="fake", decider="fake", stt="fake:search"), ws=object())
+    assert c._local_mode("background") == "background"
+
+
+def test_local_drive_brain_is_not_dry_run():
+    s = _session()
+    s.mode = "drive"
+    assert s.brain().cfg.dry_run is False
+    s.mode = "dry-run"
+    assert s.brain().cfg.dry_run is True

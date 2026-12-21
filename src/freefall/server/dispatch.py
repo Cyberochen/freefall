@@ -260,7 +260,18 @@ def scripted(spec: str | None) -> bool:
 
 class WireSink(Executor):
     def __init__(self, session, scripted=False):
-        super().__init__(DryRunBackend(), session.clock)
+        # anCOS B-patch (local-live): a local session in a live mode posts
+        # through the per-OS input backend (SendInput on Windows) instead of
+        # the dry-run recorder, so `freefall mcp` works without a client.
+        if session.local and session.mode != "dry-run":
+            from ..act.backend import make_input_backend
+
+            super().__init__(make_input_backend(True), session.clock, live=True)
+            self.user_event_count = lambda: (
+                session._input_monitor.user_events if getattr(session, "_input_monitor", None) else 0
+            )
+        else:
+            super().__init__(DryRunBackend(), session.clock)
         self.s = session
         # Set when a scripted planner drives this sink: its lines never leave dry-run.
         self.scripted = scripted

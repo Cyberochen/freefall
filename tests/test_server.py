@@ -441,9 +441,12 @@ def test_fallback_starts_capture_and_simulates(monkeypatch, tmp_path):
         try:
             assert (await bridge.call("observe"))["mode"] == "dry-run"
             assert "simulated" in (await bridge.call("act", lines=["click 2 3"]))[0]
-            for mode in ("background", "drive"):
-                with pytest.raises(ValueError):
-                    await bridge.call("set_mode", mode=mode)
+            # A local session offers drive now and maps a background request to
+            # drive (tests/test_local_live.py). Back to dry-run keeps the
+            # simulated act below dry.
+            assert (await bridge.call("set_mode", mode="background"))["mode"] == "drive"
+            assert (await bridge.call("set_mode", mode="drive"))["mode"] == "drive"
+            assert (await bridge.call("set_mode", mode="dry-run"))["mode"] == "dry-run"
         finally:
             await bridge.close()
 
