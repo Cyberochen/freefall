@@ -353,7 +353,10 @@ def _routine_dir() -> Path:
 
 
 def saved_routines() -> list[dict]:
-    directory = _routine_dir()
+    raw = os.environ.get("FREEFALL_ROUTINES_DIR", "").strip()
+    directory = Path(raw) if raw else None
+    if directory is None or not directory.is_dir():
+        return []
     result: list[dict] = []
     for path in sorted(directory.glob("*.json"))[:ROUTINE_MAX_FILES]:
         try:

@@ -213,6 +213,9 @@ def test_saved_routine_loading_params_and_step_lines(tmp_path, monkeypatch):
 
     listed = saved_routines()
     assert [entry["id"] for entry in listed] == ["demo-post"]
+    monkeypatch.setenv("FREEFALL_ROUTINES_DIR", str(tmp_path / "missing"))
+    assert saved_routines() == []
+    monkeypatch.setenv("FREEFALL_ROUTINES_DIR", str(tmp_path))
     loaded = load_routine("演示发布")
     values = resolve_routine_params(loaded, {"content": "第一行\n第二行"})
 
