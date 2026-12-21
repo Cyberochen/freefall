@@ -161,3 +161,29 @@ def test_stale_control_endpoint_is_not_retried_until_rewritten(tmp_path, monkeyp
     control.write_text("two-longer", encoding="utf-8")
     assert asyncio.run(bridge._connect_control(str(control))) is None
     assert len(calls) == 2
+
+
+def test_prepare_observe_image_crops_scales_and_keeps_source_pixels():
+    import base64
+    from io import BytesIO
+    from PIL import Image
+    from freefall.mcp import prepare_observe_image
+
+    image = Image.new("RGB", (300, 200), (10, 20, 30))
+    raw = BytesIO()
+    image.save(raw, format="JPEG")
+    encoded = base64.b64encode(raw.getvalue()).decode("ascii")
+
+    rendered, meta = prepare_observe_image(encoded, region=[50, 20, 100, 80], scale=2, grid=True)
+    assert meta == {
+        "source_width": 300,
+        "source_height": 200,
+        "output_width": 200,
+        "output_height": 160,
+        "region": [50, 20, 150, 100],
+        "scale": 2,
+        "grid": True,
+    }
+    assert Image.open(BytesIO(base64.b64decode(rendered))).size == (200, 160)
+    with pytest.raises(ValueError, match="region must be"):
+        prepare_observe_image(encoded, region=[1, 2, 3])

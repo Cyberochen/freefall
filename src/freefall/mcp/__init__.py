@@ -1,11 +1,13 @@
 """Freefall MCP tools. The app is the only live input backend."""
 
 import asyncio
+import base64
 import hmac
 import json
 import os
 import sys
 from contextlib import asynccontextmanager
+from io import BytesIO
 from pathlib import Path
 from typing import Literal
 
@@ -133,6 +135,76 @@ class Bridge:
         return await self.local.call(op, **args)
 
 
+def prepare_observe_image(
+    jpeg_b64: str,
+    *,
+    region: list[int] | None = None,
+    scale: int = 2,
+    grid: bool = False,
+) -> tuple[str, dict]:
+    """Crop/enlarge or grid-label an observe JPEG in ORIGINAL image pixels.
+
+    Returns the encoded JPEG and metadata. Grid labels and region offsets are
+    always expressed in the source image's pixels, so a coordinate read from
+    the zoomed or gridded frame can be passed to freefall_act unchanged.
+    """
+    from PIL import Image, ImageDraw
+
+    try:
+        scale_value = max(1, min(4, int(scale)))
+    except (TypeError, ValueError):
+        scale_value = 2
+    image = Image.open(BytesIO(base64.b64decode(jpeg_b64))).convert("RGB")
+    source_w, source_h = image.size
+    crop_box = (0, 0, source_w, source_h)
+    if region is not None:
+        if not isinstance(region, (list, tuple)) or len(region) != 4:
+            raise ValueError("region must be [x, y, width, height] in image pixels")
+        try:
+            x, y, w, h = (int(v) for v in region)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("region values must be integers") from exc
+        if w <= 0 or h <= 0:
+            raise ValueError("region width and height must be positive")
+        x2, y2 = min(source_w, x + w), min(source_h, y + h)
+        x, y = max(0, x), max(0, y)
+        if x2 <= x or y2 <= y:
+            raise ValueError("region is outside the captured image")
+        crop_box = (x, y, x2, y2)
+    out = image.crop(crop_box)
+    if region is not None and scale_value != 1:
+        out = out.resize((out.width * scale_value, out.height * scale_value), Image.Resampling.LANCZOS)
+    elif scale_value != 1 and region is None:
+        out = out.resize((out.width * scale_value, out.height * scale_value), Image.Resampling.LANCZOS)
+    if grid:
+        draw = ImageDraw.Draw(out)
+        ox, oy = crop_box[0], crop_box[1]
+        span = max(crop_box[2] - ox, crop_box[3] - oy)
+        step = 50 if span <= 600 else 100
+        start_x = ((ox + step - 1) // step) * step
+        start_y = ((oy + step - 1) // step) * step
+        for gx in range(start_x, crop_box[2], step):
+            px = (gx - ox) * (out.width // (crop_box[2] - ox))
+            draw.line([(px, 0), (px, out.height)], fill=(255, 60, 60), width=1)
+            draw.text((min(px + 2, max(0, out.width - 30)), 2), str(gx), fill=(255, 40, 40))
+        for gy in range(start_y, crop_box[3], step):
+            py = (gy - oy) * (out.height // (crop_box[3] - oy))
+            draw.line([(0, py), (out.width, py)], fill=(255, 60, 60), width=1)
+            draw.text((2, min(py + 1, max(0, out.height - 12))), str(gy), fill=(255, 40, 40))
+    buffer = BytesIO()
+    out.save(buffer, format="JPEG", quality=78)
+    meta = {
+        "source_width": source_w,
+        "source_height": source_h,
+        "output_width": out.width,
+        "output_height": out.height,
+        "region": list(crop_box),
+        "scale": scale_value,
+        "grid": bool(grid),
+    }
+    return base64.b64encode(buffer.getvalue()).decode("ascii"), meta
+
+
 def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
     bridge = bridge or Bridge()
 
@@ -155,14 +227,22 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
     )
 
     @m.tool()
-    async def freefall_observe():
+    async def freefall_observe(
+        region: list[int] | None = None,
+        scale: int = 2,
+        grid: bool = False,
+    ):
         """Return the latest JPEG screenshot plus frame sequence, mode, label and task states.
-        Coordinates for freefall_act are pixels in this returned image."""
+        Optional region=[x,y,w,h] crops that area (original image pixels) and enlarges it by
+        scale (1-4); grid=true overlays a labeled coordinate grid. Labels/region stay in the
+        ORIGINAL image pixels, so coordinates for freefall_act are always source-image pixels."""
         data = await bridge.call("observe")
         jpeg = data.pop("jpeg")
+        rendered, meta = prepare_observe_image(jpeg, region=region, scale=scale, grid=grid)
+        data.update(meta)
         return [
             TextContent(type="text", text=json.dumps(data)),
-            ImageContent(type="image", data=jpeg, mimeType="image/jpeg"),
+            ImageContent(type="image", data=rendered, mimeType="image/jpeg"),
         ]
 
     @m.tool()
