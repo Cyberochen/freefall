@@ -267,9 +267,10 @@ class WireSink(Executor):
             from ..act.backend import make_input_backend
 
             super().__init__(make_input_backend(True), session.clock, live=True)
-            self.user_event_count = lambda: (
-                session._input_monitor.user_events if getattr(session, "_input_monitor", None) else 0
-            )
+            # No user-input takeover counter: the operator's typing/mouse on
+            # the same desktop must not abort a long `type` line in an MCP
+            # session (it only disarms via the Esc-twice kill switch).
+            self.user_event_count = None
         else:
             super().__init__(DryRunBackend(), session.clock)
         self.s = session

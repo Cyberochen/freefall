@@ -71,6 +71,7 @@ def test_local_drive_wiresink_uses_live_input_backend(monkeypatch):
     sink = WireSink(s)
     assert sink.live is True
     assert sink.backend is backend
+    assert sink.user_event_count is None  # typing is not interrupted by desktop input
     res = asyncio.run(sink.execute(parse_line('type "hi"'), _frame()))
     assert res.error is None
     assert [e.kind for e in backend.posted if e.kind == "unicode"]
