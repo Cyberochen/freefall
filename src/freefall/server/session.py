@@ -1076,10 +1076,13 @@ class Session:
         return b
 
     def _ensure_input_monitor(self, b) -> None:
-        """Local live only: attach Esc twice / user-input interrupts to this brain.
+        """Local live only: attach the Esc-twice kill switch to this brain.
 
-        One monitor per brain: a denied line stops that brain's kill switch,
-        and the next task gets a fresh brain, executor and switch.
+        User input is not a takeover in an MCP session: the operator is using
+        the same desktop (typing in anCOS, moving the mouse) while a task runs,
+        and forwarding those events to ``b.interrupt`` made every click/act
+        command finish as "skipped: interrupted". The kill switch stays; the
+        caller (anCOS) owns the approval gate.
         """
         if not (self.local and self.mode != "dry-run"):
             return
@@ -1088,15 +1091,9 @@ class Session:
             self._input_monitor = None
         from ..act.interrupt import UserInputMonitor
 
-        loop = asyncio.get_running_loop()
         killswitch = b.executor.killswitch
-
-        def _on_user_input(kind, keycode=None, at=None):
-            loop.call_soon_threadsafe(b.interrupt, f"user {kind}", keycode, time.monotonic() if at is None else at)
-
         monitor = UserInputMonitor(
             killswitch,
-            on_user_input=_on_user_input,
             on_kill=lambda: killswitch.trigger("Esc x2"),
         ).start()
         if monitor.error:

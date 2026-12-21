@@ -4,8 +4,11 @@
 had `modes = {"dry-run"}` and the wire executor always recorded events into
 the dry-run backend. On a desktop OS the brain already has a real input
 backend (`act.backend.make_input_backend`), so a local session in `drive`
-posts through it directly (SendInput on Windows) and gets the same input
-monitor (Esc twice, user input interrupts) as `freefall run --live`.
+posts through it directly (SendInput on Windows) and gets the input monitor's
+Esc-twice kill switch. Unlike `freefall run --live`, ordinary user input does
+not interrupt the MCP task: the operator is using the same desktop while the
+task runs (typing in the calling app, moving the mouse), and treating that as
+a takeover skipped every click/act command as "skipped: interrupted".
 
 The caller (an MCP client such as anCOS) is responsible for the approval in
 front of the tool call; the brain's own confirmations stay controlled by the
@@ -101,3 +104,28 @@ def test_local_drive_brain_is_not_dry_run():
     assert s.brain().cfg.dry_run is False
     s.mode = "dry-run"
     assert s.brain().cfg.dry_run is True
+
+
+def test_local_drive_monitor_only_wires_esc_kill_switch(monkeypatch):
+    seen = []
+
+    class FakeMonitor:
+        def __init__(self, killswitch, on_user_input=None, on_kill=None):
+            seen.append(on_user_input)
+            self.on_kill = on_kill
+            self.error = None
+
+        def start(self):
+            return self
+
+        def stop(self):
+            pass
+
+    monkeypatch.setattr("freefall.act.interrupt.UserInputMonitor", FakeMonitor)
+    s = _session()
+    s.mode = "drive"
+    b = s.brain()
+    s._ensure_input_monitor(b)
+    assert seen == [None]  # ordinary desktop input is not forwarded to brain.interrupt
+    s._input_monitor.on_kill()
+    assert b.executor.killswitch.stopped is True
