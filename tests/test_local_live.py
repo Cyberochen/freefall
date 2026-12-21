@@ -187,3 +187,45 @@ def test_prepare_observe_image_crops_scales_and_keeps_source_pixels():
     assert Image.open(BytesIO(base64.b64decode(rendered))).size == (200, 160)
     with pytest.raises(ValueError, match="region must be"):
         prepare_observe_image(encoded, region=[1, 2, 3])
+
+
+def test_saved_routine_loading_params_and_step_lines(tmp_path, monkeypatch):
+    import json
+
+    from freefall.mcp import load_routine, resolve_routine_params, routine_step_lines, saved_routines
+
+    routine = {
+        "id": "demo-post",
+        "name": "演示发布",
+        "status": "approved",
+        "connectionId": "conn-1",
+        "layout": {"width": 1280, "height": 853},
+        "parameters": [{"name": "content", "required": True, "max_length": 100}],
+        "steps": [
+            {"click": [0.05, 0.1], "wait_ms": 500},
+            {"type": "标题\n{{content}}", "wait_ms": 300},
+            {"click": [0.5, 0.5], "button": "right"},
+        ],
+    }
+    (tmp_path / "demo-post.json").write_text(json.dumps(routine, ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setenv("FREEFALL_ROUTINES_DIR", str(tmp_path))
+    monkeypatch.setenv("FREEFALL_CONNECTION_ID", "conn-1")
+
+    listed = saved_routines()
+    assert [entry["id"] for entry in listed] == ["demo-post"]
+    loaded = load_routine("演示发布")
+    values = resolve_routine_params(loaded, {"content": "第一行\n第二行"})
+
+    assert routine_step_lines(loaded["steps"][0], values, 1280, 853) == ["click 64 85", "wait 500"]
+    typed = routine_step_lines(loaded["steps"][1], values, 1280, 853)
+    assert typed[0] == 'type "标题"'
+    assert typed[1] == "key shift+enter"
+    assert typed[2] == 'type "第一行"'
+    assert typed[3] == "key shift+enter"
+    assert typed[4] == 'type "第二行"'
+    assert typed[-1] == "wait 300"
+    assert routine_step_lines(loaded["steps"][2], values, 1280, 853)[0] == "rightclick 640 426"
+    with pytest.raises(ValueError, match="missing required routine parameter"):
+        resolve_routine_params(loaded, {})
+    with pytest.raises(ValueError, match="unknown routine parameter"):
+        resolve_routine_params(loaded, {"content": "x", "extra": "y"})
